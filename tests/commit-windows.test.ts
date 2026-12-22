@@ -1,0 +1,535 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { registerHooks } from "node:module";
+import { tmpdir } from "node:os";
+import { delimiter, dirname, join, resolve } from "node:path";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+
+// Windows-only guarantees. Other platforms report every test as skipped.
+const windows = process.platform === "win32";
+const skip = windows ? false : "Windows only";
+
+const scripts = resolve(
+  dirname(fileURLToPath(import.meta.url)),
+  "../skills/commit/scripts",
+);
+const system32 = join(process.env.SystemRoot ?? "C:\\Windows", "System32");
+
+type Reference = {
+  directory: string;
+  repository: string;
+  files: Record<string, unknown>;
+};
+
+let base = "";
+let bun = "";
+if (windows) {
+  // Private preparations and Git configuration stay inside this owned directory.
+  base = realpathSync.native(
+    mkdtempSync(join(tmpdir(), "commit-windows-test-")),
+  );
+  // A root after() hook runs while later top-level tests still need the directory.
+  process.on("exit", () => rmSync(base, { recursive: true, force: true }));
+  writeFileSync(join(base, "gitconfig"), "");
+  process.env.TEMP = base;
+  process.env.TMP = base;
+  process.env.GIT_CONFIG_NOSYSTEM = "1";
+  process.env.GIT_CONFIG_GLOBAL = join(base, "gitconfig");
+  const path = (process.env.PATH ?? "").split(delimiter);
+  bun =
+    process.env.VERIFY_BUN ??
+    path
+      .map((directory) => join(directory, "bun.exe"))
+      .find((candidate) => existsSync(candidate)) ??
+    "";
+  assert.notEqual(bun, "", "bun.exe is required on PATH or in VERIFY_BUN");
+  process.env.PATH = [dirname(bun), ...path].join(delimiter);
+}
+
+function childEnv() {
+  const env = { ...process.env };
+  delete env.BUN_OPTIONS;
+  delete env.NODE_OPTIONS;
+  return env;
+}
+
+function fixture() {
+  const owned = mkdtempSync(join(base, "case-"));
+  const repo = join(owned, "repo");
+  mkdirSync(repo);
+  const git = (...args: string[]) => {
+    const result = spawnSync("git", args, { cwd: repo, env: childEnv() });
+    assert.equal(result.status, 0, `fixture git ${args[0]} failed`);
+    return result.stdout.toString().trim();
+  };
+  git("init", "-b", "main");
+  git("config", "user.name", "Test User");
+  git("config", "user.email", "test@example.invalid");
+  git("config", "commit.gpgsign", "false");
+  git("config", "core.autocrlf", "false");
+  writeFileSync(join(repo, "example.txt"), "base\n");
+  git("add", "example.txt");
+  git("commit", "-m", "docs: add example");
+  const cli = (command: string, input: unknown = {}) => {
+    const result = spawnSync(
+      bun,
+      [
+        `--config=${join(scripts, "bunfig.toml")}`,
+        "--env-file=/dev/null",
+        "--no-install",
+        join(scripts, "commit-workflow.ts"),
+        command,
+        "--repository",
+        repo,
+      ],
+      { cwd: scripts, env: childEnv(), input: JSON.stringify(input) },
+    );
+    assert.equal(result.stderr.toString(), "");
+    return {
+      exit: result.status,
+      value: JSON.parse(result.stdout.toString()) as Record<string, unknown>,
+    };
+  };
+  return { owned, repo, git, cli };
+}
+
+function readdirPrivate() {
+  return readdirSync(base).filter((name) => name.startsWith("pi-commit-"));
+}
+
+function system(executable: string, args: string[], env = childEnv()) {
+  const result = spawnSync(join(system32, executable), args, {
+    env,
+    encoding: "utf8",
+  });
+  assert.equal(result.status, 0, `${executable} failed`);
+  return result.stdout;
+}
+
+// Independent of the product's bun:ffi checks. SIDs never reach assertion messages.
+function grantedOnlyToCurrentUser(path: string): boolean {
+  const user = /"(S-[\d-]+)"\s*$/.exec(
+    system("whoami.exe", ["/user", "/fo", "csv", "/nh"]),
+  )?.[1];
+  assert.ok(user, "current user SID is unavailable");
+  const env: NodeJS.ProcessEnv = { ...childEnv(), ACL_PATH: path };
+  delete env.PSModulePath;
+  const sddl = system(
+    join("WindowsPowerShell", "v1.0", "powershell.exe"),
+    [
+      "-NoProfile",
+      "-NonInteractive",
+      "-Command",
+      "(Get-Acl -LiteralPath $env:ACL_PATH).Sddl",
+    ],
+    env,
+  ).trim();
+  const parsed = /^O:(.+?)G:.+?D:([A-Z]*)((?:\([^)]*\))*)$/.exec(sddl);
+  assert.ok(parsed, "unexpected security descriptor form");
+  const entries = [...parsed[3].matchAll(/\(([^)]*)\)/g)].map((entry) =>
+    entry[1].split(";"),
+  );
+  return (
+    parsed[1] === user &&
+    entries.length > 0 &&
+    entries.every((entry) => entry[0] === "A" && entry[5] === user)
+  );
+}
+
+await test("bundled CLI inspect keeps the private preparation owned by and granted only to the current user", {
+  skip,
+}, () => {
+  const f = fixture();
+  writeFileSync(join(f.repo, "example.txt"), "base\npending\n");
+  const inspected = f.cli("inspect", { mode: "commit-main" });
+  assert.equal(inspected.exit, 0, JSON.stringify(inspected.value));
+  const reference = inspected.value.reference as Reference;
+  assert.equal(dirname(reference.directory), base);
+  assert.match(
+    reference.directory,
+    /\\pi-commit-[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/,
+  );
+  const names = Object.keys(reference.files);
+  assert.equal(names.length, 1);
+  assert.equal(
+    grantedOnlyToCurrentUser(reference.directory),
+    true,
+    "private directory is not restricted to the current user",
+  );
+  assert.equal(
+    grantedOnlyToCurrentUser(join(reference.directory, names[0])),
+    true,
+    "private file is not restricted to the current user",
+  );
+  // Control for the ACL observation itself: an ordinary directory is not private.
+  assert.equal(grantedOnlyToCurrentUser(f.repo), false);
+  const cleaned = f.cli("cleanup", { reference });
+  assert.equal(cleaned.exit, 0, JSON.stringify(cleaned.value));
+  assert.deepEqual(cleaned.value.cleanup, { complete: true, remaining: [] });
+  assert.equal(existsSync(reference.directory), false);
+});
+
+await test("bundled CLI commits only the selected sub/a.txt path and completes cleanup", {
+  skip,
+}, () => {
+  const f = fixture();
+  const parent = f.git("rev-parse", "HEAD");
+  mkdirSync(join(f.repo, "sub"));
+  writeFileSync(join(f.repo, "sub", "a.txt"), "selected\n");
+  writeFileSync(join(f.repo, "example.txt"), "base\nunselected\n");
+  const inspected = f.cli("inspect", {
+    mode: "commit-main",
+    scope: { kind: "paths", paths: ["sub/a.txt"] },
+  });
+  assert.equal(inspected.exit, 0, JSON.stringify(inspected.value));
+  const materials = f.cli("materials", {
+    reference: inspected.value.reference,
+  });
+  assert.equal(materials.exit, 0, JSON.stringify(materials.value));
+  assert.equal(materials.value.phase, "materials");
+  const message = "docs: add selected file\n";
+  const planned = f.cli("plan", {
+    reference: materials.value.reference,
+    message,
+  });
+  assert.equal(planned.exit, 0, JSON.stringify(planned.value));
+  assert.equal(planned.value.phase, "plan");
+  const executed = f.cli("execute", { reference: planned.value.reference });
+  assert.equal(executed.exit, 0, JSON.stringify(executed.value));
+  assert.equal(executed.value.phase, "committed");
+  assert.deepEqual(executed.value.cleanup, { complete: true, remaining: [] });
+  assert.equal(f.git("rev-parse", "HEAD^"), parent);
+  assert.equal(f.git("rev-parse", "HEAD^{tree}"), planned.value.tree);
+  assert.equal(f.git("log", "-1", "--format=%B"), message.trim());
+  assert.equal(
+    f.git("diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD"),
+    "sub/a.txt",
+  );
+  assert.equal(f.git("show", "HEAD:sub/a.txt"), "selected");
+  assert.equal(f.git("status", "--porcelain"), "M example.txt");
+  const reference = planned.value.reference as Reference;
+  assert.equal(existsSync(reference.directory), false);
+});
+
+await test("bundled CLI selects sub/a.txt through sub/ and accepts ./ as a selected path", {
+  skip,
+}, () => {
+  const f = fixture();
+  mkdirSync(join(f.repo, "sub"));
+  writeFileSync(join(f.repo, "sub", "a.txt"), "selected\n");
+  writeFileSync(join(f.repo, "example.txt"), "base\nunselected\n");
+  const inspected = f.cli("inspect", {
+    mode: "commit-main",
+    scope: { kind: "paths", paths: ["sub/"] },
+  });
+  assert.equal(inspected.exit, 0, JSON.stringify(inspected.value));
+  const materials = f.cli("materials", {
+    reference: inspected.value.reference,
+  });
+  assert.equal(materials.exit, 0, JSON.stringify(materials.value));
+  assert.equal(materials.value.phase, "materials");
+  assert.deepEqual(materials.value.files, [{ path: "sub/a.txt", index: "A" }]);
+  const cleaned = f.cli("cleanup", { reference: materials.value.reference });
+  assert.equal(cleaned.exit, 0, JSON.stringify(cleaned.value));
+  assert.deepEqual(cleaned.value.cleanup, { complete: true, remaining: [] });
+  const whole = f.cli("inspect", {
+    mode: "commit-main",
+    scope: { kind: "paths", paths: ["./"] },
+  });
+  assert.equal(whole.exit, 0, JSON.stringify(whole.value));
+  const wholeCleaned = f.cli("cleanup", { reference: whole.value.reference });
+  assert.equal(wholeCleaned.exit, 0, JSON.stringify(wholeCleaned.value));
+  assert.deepEqual(wholeCleaned.value.cleanup, {
+    complete: true,
+    remaining: [],
+  });
+  assert.deepEqual(readdirPrivate(), []);
+});
+
+await test("bundled CLI rejects a selected path outside the repository", {
+  skip,
+}, () => {
+  const f = fixture();
+  mkdirSync(join(f.repo, "sub"));
+  writeFileSync(join(f.repo, "sub", "a.txt"), "selected\n");
+  writeFileSync(join(f.owned, "outside.txt"), "outside\n");
+  const head = f.git("rev-parse", "HEAD");
+  for (const path of ["../outside.txt", "sub/../../../outside.txt"]) {
+    const rejected = f.cli("inspect", {
+      mode: "commit-main",
+      scope: { kind: "paths", paths: [path] },
+    });
+    assert.equal(rejected.exit, 1, path);
+    assert.equal(rejected.value.error, "path_outside_repository", path);
+    assert.equal(rejected.value.reference, undefined);
+  }
+  assert.equal(f.git("rev-parse", "HEAD"), head);
+  assert.equal(
+    f.git("status", "--porcelain", "--untracked-files=all"),
+    "?? sub/a.txt",
+  );
+});
+
+function inspectedPreparation() {
+  const f = fixture();
+  writeFileSync(join(f.repo, "example.txt"), "base\npending\n");
+  const inspected = f.cli("inspect", { mode: "commit-main" });
+  assert.equal(inspected.exit, 0, JSON.stringify(inspected.value));
+  const reference = inspected.value.reference as Reference;
+  const [name] = Object.keys(reference.files);
+  return { ...f, reference, file: join(reference.directory, name) };
+}
+
+// Everyone (S-1-1-0) gains read access; nothing else about the entry changes.
+function grantEveryoneRead(path: string, inherit: boolean) {
+  system("icacls.exe", [
+    path,
+    "/grant",
+    inherit ? "*S-1-1-0:(OI)(CI)R" : "*S-1-1-0:R",
+  ]);
+  assert.equal(grantedOnlyToCurrentUser(path), false);
+}
+
+for (const [changed, error, tamper] of [
+  [
+    "directory ACL is loosened",
+    "private_directory_changed",
+    (p: ReturnType<typeof inspectedPreparation>) =>
+      grantEveryoneRead(p.reference.directory, true),
+  ],
+  [
+    "file ACL is loosened",
+    "private_file_changed",
+    (p: ReturnType<typeof inspectedPreparation>) =>
+      grantEveryoneRead(p.file, false),
+  ],
+  [
+    "directory is replaced",
+    "private_directory_changed",
+    (p: ReturnType<typeof inspectedPreparation>) => {
+      const bytes = readFileSync(p.file);
+      renameSync(p.reference.directory, join(p.owned, "original"));
+      mkdirSync(p.reference.directory);
+      // Same name, bytes and private ACL; only the directory identity differs.
+      const user = /"(S-[\d-]+)"\s*$/.exec(
+        system("whoami.exe", ["/user", "/fo", "csv", "/nh"]),
+      )?.[1];
+      assert.ok(user, "current user SID is unavailable");
+      system("icacls.exe", [
+        p.reference.directory,
+        "/inheritance:r",
+        "/grant:r",
+        `*${user}:(OI)(CI)F`,
+      ]);
+      writeFileSync(p.file, bytes);
+      assert.equal(grantedOnlyToCurrentUser(p.reference.directory), true);
+      assert.equal(grantedOnlyToCurrentUser(p.file), true);
+    },
+  ],
+  [
+    "file is replaced",
+    "private_file_changed",
+    (p: ReturnType<typeof inspectedPreparation>) => {
+      // Same name, bytes and inherited ACL; only the file identity differs.
+      const bytes = readFileSync(p.file);
+      renameSync(p.file, join(p.reference.directory, "original"));
+      writeFileSync(p.file, bytes);
+      assert.equal(grantedOnlyToCurrentUser(p.file), true);
+    },
+  ],
+] as const) {
+  await test(`bundled CLI refuses to read or delete a private preparation whose ${changed}`, {
+    skip,
+  }, () => {
+    const p = inspectedPreparation();
+    tamper(p);
+    const bytes = readFileSync(p.file);
+    const read = p.cli("materials", { reference: p.reference });
+    assert.equal(read.exit, 1);
+    assert.equal(read.value.error, error);
+    assert.equal(read.value.reference, undefined);
+    const cleaned = p.cli("cleanup", { reference: p.reference });
+    assert.equal(cleaned.exit, 1);
+    assert.equal(cleaned.value.error, error);
+    assert.deepEqual(readFileSync(p.file), bytes);
+    assert.equal(p.git("status", "--porcelain"), "M example.txt");
+  });
+}
+
+const hostModules: Record<string, string> = {
+  "@earendil-works/pi-ai":
+    "export const Type = { Object: properties => ({type: 'object', properties}), String: () => ({type: 'string'}) };",
+  "@earendil-works/pi-tui":
+    "export class Text {} export class Markdown {} export class Spacer {} export class Box {}",
+  "@earendil-works/pi-coding-agent":
+    "export function getMarkdownTheme() { return {}; }",
+};
+type ToolResult = {
+  isError?: boolean;
+  details: {
+    error?: string;
+    bun?: string;
+    phase?: string;
+    cleanup?: unknown;
+    result?: { reference: Reference };
+  };
+};
+type Tool = {
+  execute(
+    id: string,
+    params: unknown,
+    signal: undefined,
+    onUpdate: undefined,
+    ctx: unknown,
+  ): Promise<ToolResult>;
+};
+const tools = new Map<string, Tool>();
+if (windows) {
+  // Pi supplies these modules; only the host boundary is stubbed.
+  registerHooks({
+    resolve(specifier, context, nextResolve) {
+      return Object.hasOwn(hostModules, specifier)
+        ? {
+            url: `data:text/javascript,${encodeURIComponent(hostModules[specifier])}`,
+            shortCircuit: true,
+          }
+        : nextResolve(specifier, context);
+    },
+  });
+  const { default: register } = await import("../extensions/commit-status.js");
+  register({
+    registerTool(value: Tool & { name: string }) {
+      tools.set(value.name, value);
+    },
+  });
+}
+function inspectWith(repository: string) {
+  return tools
+    .get("commit_inspect")!
+    .execute(
+      "inspect",
+      { repository, input: JSON.stringify({ mode: "commit-main" }) },
+      undefined,
+      undefined,
+      { mode: "rpc" },
+    );
+}
+function workflowWith(
+  repository: string,
+  operation: string,
+  input: unknown,
+  inspections: ToolResult[] = [],
+) {
+  return tools
+    .get("commit_workflow")!
+    .execute(
+      "workflow",
+      { repository, operation, input },
+      undefined,
+      undefined,
+      {
+        mode: "rpc",
+        sessionManager: {
+          getBranch: () =>
+            inspections.map((inspection) => ({
+              type: "message",
+              message: {
+                role: "toolResult",
+                toolName: "commit_inspect",
+                isError: false,
+                details: inspection.details,
+              },
+            })),
+        },
+      },
+    );
+}
+
+await test("commit_inspect finds bun.exe and accepts C:/ and C:\\ repository forms with a canonical reference", {
+  skip,
+}, async () => {
+  const f = fixture();
+  writeFileSync(join(f.repo, "example.txt"), "base\npending\n");
+  assert.match(f.repo, /^[A-Z]:\\/);
+  for (const repository of [f.repo, f.repo.replaceAll("\\", "/")]) {
+    const inspected = await inspectWith(repository);
+    assert.equal(inspected.isError, undefined, inspected.details.error);
+    const bunPath = inspected.details.bun ?? "";
+    assert.match(bunPath, /\\bun\.exe$/i);
+    assert.equal(existsSync(bunPath), true);
+    const reference = inspected.details.result?.reference;
+    assert.ok(reference);
+    assert.equal(reference.repository, f.repo);
+    // Without inspect evidence a reference operation starts nothing.
+    const unproven = await workflowWith(
+      repository,
+      "cleanup",
+      { reference },
+      [],
+    );
+    assert.equal(unproven.isError, true);
+    assert.equal(unproven.details.error, "inspect_evidence_unavailable");
+    assert.equal(existsSync(reference.directory), true);
+    // Reference operations accept the same form and reuse the inspected Bun.
+    const cleaned = await workflowWith(repository, "cleanup", { reference }, [
+      inspected,
+    ]);
+    assert.equal(cleaned.isError, false, cleaned.details.error);
+    assert.equal(cleaned.details.phase, "cancelled");
+    assert.deepEqual(cleaned.details.cleanup, {
+      complete: true,
+      remaining: [],
+    });
+    assert.equal(existsSync(reference.directory), false);
+  }
+});
+
+await test("commit_inspect rejects a repository reached through a junction", {
+  skip,
+}, async () => {
+  const f = fixture();
+  writeFileSync(join(f.repo, "example.txt"), "base\npending\n");
+  const junction = join(f.owned, "junction");
+  symlinkSync(f.repo, junction, "junction");
+  assert.equal(realpathSync.native(junction), f.repo);
+  const before = new Set(readdirPrivate());
+  const rejected = await inspectWith(junction);
+  assert.equal(rejected.isError, true);
+  assert.equal(rejected.details.error, "invalid_input");
+  assert.equal(rejected.details.result, undefined);
+  assert.deepEqual(new Set(readdirPrivate()), before);
+});
+
+await test("commit_workflow destinations reports Bun discovery failure when PATH has no bun.exe", {
+  skip,
+}, async () => {
+  const f = fixture();
+  const empty = join(f.owned, "empty-path");
+  mkdirSync(empty);
+  const path = process.env.PATH;
+  process.env.PATH = empty;
+  let result: ToolResult;
+  try {
+    result = await workflowWith(f.repo, "destinations", { mode: "push" });
+  } finally {
+    process.env.PATH = path;
+  }
+  assert.equal(result.isError, true);
+  assert.equal(
+    result.details.error,
+    "Bun 1.3.0+ executable required; discovery or protected probe failed",
+  );
+});
