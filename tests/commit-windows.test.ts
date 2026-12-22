@@ -382,6 +382,8 @@ type ToolResult = {
   details: {
     error?: string;
     bun?: string;
+    probeFailure?: string;
+    processExitConfirmed?: boolean;
     phase?: string;
     cleanup?: unknown;
     result?: { reference: Reference };
@@ -391,7 +393,7 @@ type Tool = {
   execute(
     id: string,
     params: unknown,
-    signal: undefined,
+    signal: AbortSignal | undefined,
     onUpdate: undefined,
     ctx: unknown,
   ): Promise<ToolResult>;
@@ -416,13 +418,13 @@ if (windows) {
     },
   });
 }
-function inspectWith(repository: string) {
+function inspectWith(repository: string, signal?: AbortSignal) {
   return tools
     .get("commit_inspect")!
     .execute(
       "inspect",
       { repository, input: JSON.stringify({ mode: "commit-main" }) },
-      undefined,
+      signal,
       undefined,
       { mode: "rpc" },
     );
@@ -532,4 +534,142 @@ await test("commit_workflow destinations reports Bun discovery failure when PATH
     result.details.error,
     "Bun 1.3.0+ executable required; discovery or protected probe failed",
   );
+});
+
+// A stand-in bun.exe that never answers: it starts one grandchild, records both pids
+// and hangs. The grandchild is detached because Bun otherwise ends its own children
+// when it exits, which would hide a stop that reaches only the Bun process itself.
+// Compiled by the real Bun inside the owned directory, so no script shim is involved.
+const hangingSource = `import { spawn } from "node:child_process";
+import { writeFileSync } from "node:fs";
+if (process.env.COMMIT_WINDOWS_TEST_ROLE !== "grandchild") {
+  const grandchild = spawn(process.execPath, [], {
+    env: { ...process.env, COMMIT_WINDOWS_TEST_ROLE: "grandchild" },
+    detached: true,
+    stdio: "ignore",
+    windowsHide: true,
+  });
+  writeFileSync(
+    process.env.COMMIT_WINDOWS_TEST_PIDS,
+    JSON.stringify([process.pid, grandchild.pid]),
+  );
+}
+setInterval(() => {}, 1000);
+`;
+let hangingDirectory = "";
+function hangingBunDirectory() {
+  if (hangingDirectory) return hangingDirectory;
+  const owned = mkdtempSync(join(base, "hanging-"));
+  writeFileSync(join(owned, "hang.ts"), hangingSource);
+  mkdirSync(join(owned, "bin"));
+  const built = spawnSync(
+    bun,
+    [
+      "build",
+      "--compile",
+      join(owned, "hang.ts"),
+      "--outfile",
+      join(owned, "bin", "bun.exe"),
+    ],
+    { cwd: owned, env: childEnv() },
+  );
+  assert.equal(built.status, 0, "hanging bun.exe fixture build failed");
+  hangingDirectory = join(owned, "bin");
+  return hangingDirectory;
+}
+
+// Independent of the product's own liveness check.
+function running(pid: number) {
+  return system("tasklist.exe", [
+    "/FI",
+    `PID eq ${pid}`,
+    "/FO",
+    "CSV",
+    "/NH",
+  ]).includes(`"${pid}"`);
+}
+
+async function until(condition: () => boolean, milliseconds: number) {
+  const deadline = Date.now() + milliseconds;
+  while (!condition()) {
+    if (Date.now() >= deadline) return false;
+    await new Promise((done) => setTimeout(done, 50));
+  }
+  return true;
+}
+
+// Runs commit_inspect against the hanging bun.exe and reports what was left running
+// when the tool returned. Stops only the pids this run recorded.
+async function inspectHangingBun(cancelWhenStarted: boolean) {
+  const f = fixture();
+  const pidsFile = join(f.owned, "pids.json");
+  const pids = (): number[] =>
+    existsSync(pidsFile)
+      ? (JSON.parse(readFileSync(pidsFile, "utf8")) as number[])
+      : [];
+  const directory = hangingBunDirectory();
+  const before = new Set(readdirPrivate());
+  const path = process.env.PATH;
+  process.env.PATH = directory;
+  process.env.COMMIT_WINDOWS_TEST_PIDS = pidsFile;
+  try {
+    const controller = new AbortController();
+    const pending = inspectWith(f.repo, controller.signal);
+    if (cancelWhenStarted) {
+      assert.equal(
+        await until(() => pids().length === 2, 4000),
+        true,
+        "hanging bun.exe did not start before the probe timeout",
+      );
+      controller.abort();
+    }
+    const result = await pending;
+    const [body, grandchild] = pids();
+    assert.ok(body && grandchild, "hanging bun.exe did not record its pids");
+    assert.equal(result.details.bun, join(directory, "bun.exe"));
+    const bodyRunning = running(body);
+    // The tool confirms only the Bun process itself; its tree is stopped by then.
+    const grandchildStopped = await until(() => !running(grandchild), 2000);
+    assert.deepEqual(new Set(readdirPrivate()), before);
+    return { result, bodyRunning, grandchildStopped };
+  } finally {
+    process.env.PATH = path;
+    delete process.env.COMMIT_WINDOWS_TEST_PIDS;
+    for (const pid of pids()) {
+      try {
+        process.kill(pid);
+      } catch {
+        /* Already stopped. */
+      }
+    }
+    // The owned directory cannot be removed while its bun.exe is still running.
+    await until(() => pids().every((pid) => !running(pid)), 5000);
+  }
+}
+
+await test("commit_inspect stops a hanging Bun and its grandchild when the version probe times out", {
+  skip,
+}, async () => {
+  const stopped = await inspectHangingBun(false);
+  assert.equal(stopped.result.isError, true);
+  assert.equal(
+    stopped.result.details.error,
+    "Bun 1.3.0+ executable required; discovery or protected probe failed",
+  );
+  assert.equal(stopped.result.details.probeFailure, "timeout");
+  assert.equal(stopped.bodyRunning, false, "Bun process is still running");
+  assert.equal(stopped.grandchildStopped, true, "grandchild is still running");
+  assert.equal(stopped.result.details.processExitConfirmed, true);
+});
+
+await test("commit_inspect stops a hanging Bun and its grandchild when cancelled", {
+  skip,
+}, async () => {
+  const stopped = await inspectHangingBun(true);
+  assert.equal(stopped.result.isError, true);
+  assert.equal(stopped.result.details.error, "cancelled");
+  assert.equal(stopped.result.details.probeFailure, "cancelled");
+  assert.equal(stopped.bodyRunning, false, "Bun process is still running");
+  assert.equal(stopped.grandchildStopped, true, "grandchild is still running");
+  assert.equal(stopped.result.details.processExitConfirmed, true);
 });

@@ -37,6 +37,8 @@ Bunの検出はWindowsではPATHの`bun.exe`が対象です。version管理tool�
 
 repository引数はWindowsでは`C:\…`に加えて`C:/…`も受け付けます。`realpathSync.native()`の結果と区切り文字・大文字小文字を除いて一致する場合だけ通し、以後とreferenceには正規の形（`C:\…`）を使います。junction／symlink経由のpathは拒否します。macOS／Linuxは`realpath`との厳密比較のままです。repository外の判定は`node:path`の`sep`を使い（`..`または`..`＋区切り文字で始まる）、`relative()`が絶対pathを返す場合（別drive）も外とします。paths指定はWindowsでは`\`を`/`に直して扱います。
 
+子processの管理はmacOS／Linuxではprocess groupのままです（`detached: true`、負のpidでの生存確認とsignal）。Windowsにはprocess groupへのsignalがないため、`detached: false`と`windowsHide: true`で起動し（子や孫にconsole窓を出さない）、生存確認は正のpidへの`process.kill(pid, 0)`、timeout／cancel時の停止は絶対pathの`%SystemRoot%\System32\taskkill.exe /T /F /PID <pid>`で行います。Windowsの終了確認の対象は起動したBun process本体までで、確認できなければ従来どおり`processExitConfirmed=false`を返します。根が先に終了した後に残った子孫は検出しません。Job Objectは使いません。
+
 ### 後続の固定tool境界
 
 model-onlyの `commit_workflow` は `{repository,operation,input}` を受け、inputはJSON objectです。固定operationは destinations/materials/read/release/plan/execute/cleanup。executeのinputは完全referenceだけで、Bun/config/entrypoint/cwd/env/timeout/commandは公開しません。Piの公開 `executionMode: 'sequential'` で同じturnの並列起動を避け、既存spawn＋stdinとCLIのGit検証・通常hooksを再利用します。複数stepと子command各60秒を考慮してoperation別の時間／出力上限を固定します。
@@ -143,7 +145,7 @@ pnpm test
 
 `tests/commit-workflow.test.ts`は実Gitと保護起動したBun公開CLIを使い、scope／部分Stage／default／全Staged検査／通常hooks／raw本文／固定SHA／PR非重複／drift後停止／private所有物とcleanupを検証します。scanner・gh・SSHはowned fixtureで観測し、実remoteやGitHubには接続しません。回帰テストはGitとPOSIX環境が対象です。表示extensionのNode testsはPi提供module境界だけをstubにし、色・部分Stage・rename・競合・制御文字escape・不正JSON・TUI以外の表示を確認します。Pi本体の追加installや外部接続は不要です。Pi提供moduleはoptional peer dependency、`pnpm-workspace.yaml`でpeer自動installを無効化し、SDKを二重導入しません。
 
-Windows固有の保証（`bun.exe`の検出、ACLつきprivate準備と改ざん拒否、repository引数、paths指定、エラー名）は`tests/commit-windows.test.ts`で確認します。Windowsで`node --test tests/commit-windows.test.ts`を実行します。使うBunは`VERIFY_BUN`に`bun.exe`の絶対pathを渡して選べ、未指定ならPATHの`bun.exe`です。Windows以外では全件skipと表示されます。shimから実体への解決はこのテストの対象外です。現時点でWindowsの`pnpm test`はglobが0件になり、既存テストはPOSIX専用です。
+Windows固有の保証（`bun.exe`の検出、ACLつきprivate準備と改ざん拒否、repository引数、paths指定、エラー名、timeout／cancelでのBun本体と孫processの停止）は`tests/commit-windows.test.ts`で確認します。Windowsで`node --test tests/commit-windows.test.ts`を実行します。使うBunは`VERIFY_BUN`に`bun.exe`の絶対pathを渡して選べ、未指定ならPATHの`bun.exe`です。Windows以外では全件skipと表示されます。shimから実体への解決はこのテストの対象外です。現時点でWindowsの`pnpm test`はglobが0件になり、既存テストはPOSIX専用です。
 
 ### 変更対象から検証を選ぶ
 
