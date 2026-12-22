@@ -673,3 +673,183 @@ await test("commit_inspect stops a hanging Bun and its grandchild when cancelled
   assert.equal(stopped.grandchildStopped, true, "grandchild is still running");
   assert.equal(stopped.result.details.processExitConfirmed, true);
 });
+
+// A stand-in executable compiled by the real Bun: it records its arguments and the
+// size of its stdin, then exits with the requested status. Used as gitleaks.exe (the
+// real Gitleaks is not involved) and as an ssh.exe that must not be consulted.
+const recorderSource = `import { appendFileSync, readFileSync } from "node:fs";
+appendFileSync(
+  process.env.COMMIT_WINDOWS_TEST_RECORDER,
+  JSON.stringify({ args: process.argv.slice(2), bytes: readFileSync(0).length }) + "\\n",
+);
+process.exit(Number(process.env.COMMIT_WINDOWS_TEST_RECORDER_EXIT));
+`;
+function recorder(name: string) {
+  const owned = mkdtempSync(join(base, "recorder-"));
+  writeFileSync(join(owned, "recorder.ts"), recorderSource);
+  mkdirSync(join(owned, "bin"));
+  const built = spawnSync(
+    bun,
+    [
+      "build",
+      "--compile",
+      join(owned, "recorder.ts"),
+      "--outfile",
+      join(owned, "bin", name),
+    ],
+    { cwd: owned, env: childEnv() },
+  );
+  assert.equal(built.status, 0, `${name} fixture build failed`);
+  return { owned, calls: join(owned, "calls.jsonl") };
+}
+
+await test("bundled CLI runs gitleaks.exe from PATH on the staged diff and stops when it reports a finding", {
+  skip,
+}, () => {
+  const { owned, calls } = recorder("gitleaks.exe");
+  // Earlier tamper tests deliberately leave preparations the product refuses to delete.
+  const before = readdirPrivate();
+  const path = process.env.PATH;
+  process.env.PATH = [join(owned, "bin"), path].join(delimiter);
+  process.env.COMMIT_WINDOWS_TEST_RECORDER = calls;
+  try {
+    for (const [exit, expected] of [
+      ["0", "passed"],
+      ["1", "staged_secret_scan_failed"],
+    ]) {
+      process.env.COMMIT_WINDOWS_TEST_RECORDER_EXIT = exit;
+      rmSync(calls, { force: true });
+      const f = fixture();
+      const head = f.git("rev-parse", "HEAD");
+      writeFileSync(join(f.repo, "example.txt"), "base\npending\n");
+      const inspected = f.cli("inspect", { mode: "commit-main" });
+      assert.equal(inspected.exit, 0, JSON.stringify(inspected.value));
+      const materials = f.cli("materials", {
+        reference: inspected.value.reference,
+      });
+      const [call] = readFileSync(calls, "utf8")
+        .trim()
+        .split("\n")
+        .map((row) => JSON.parse(row) as { args: string[]; bytes: number });
+      assert.equal(call.args[0], "stdin");
+      assert.ok(call.bytes > 0, "staged diff did not reach the scanner");
+      if (exit === "0") {
+        assert.equal(materials.exit, 0, JSON.stringify(materials.value));
+        assert.equal(materials.value.scanner, expected);
+        const cleaned = f.cli("cleanup", {
+          reference: materials.value.reference,
+        });
+        assert.equal(cleaned.exit, 0, JSON.stringify(cleaned.value));
+      } else {
+        assert.equal(materials.exit, 1);
+        assert.equal(materials.value.error, expected);
+        assert.equal(f.git("rev-parse", "HEAD"), head);
+      }
+    }
+  } finally {
+    process.env.PATH = path;
+    delete process.env.COMMIT_WINDOWS_TEST_RECORDER;
+    delete process.env.COMMIT_WINDOWS_TEST_RECORDER_EXIT;
+  }
+  assert.deepEqual(readdirPrivate(), before);
+});
+
+await test("bundled CLI pushes a new commit to a local bare at a drive-letter path without consulting ssh", {
+  skip,
+}, () => {
+  // Git for Windows treats C:\\... as a local path, never as scp-like host "C".
+  const { owned, calls } = recorder("ssh.exe");
+  const f = fixture();
+  const bare = join(f.owned, "remote.git");
+  assert.match(bare, /^[A-Z]:\\/);
+  f.git("init", "--bare", "-b", "main", bare);
+  f.git("remote", "add", "origin", bare);
+  f.git("push", "origin", "main");
+  const parent = f.git("rev-parse", "HEAD");
+  writeFileSync(join(f.repo, "example.txt"), "base\npending\n");
+  const path = process.env.PATH;
+  process.env.PATH = [join(owned, "bin"), path].join(delimiter);
+  process.env.COMMIT_WINDOWS_TEST_RECORDER = calls;
+  process.env.COMMIT_WINDOWS_TEST_RECORDER_EXIT = "99";
+  try {
+    const candidates = f.cli("destinations", { mode: "push" });
+    assert.equal(candidates.exit, 0, JSON.stringify(candidates.value));
+    assert.deepEqual(candidates.value.remotes, [
+      { name: "origin", url: bare, repository: null, reasons: [] },
+    ]);
+    // C:/ is the same local path; a drive-relative C:name stays an scp-like host.
+    const slashed = bare.replaceAll("\\", "/");
+    f.git("remote", "set-url", "origin", slashed);
+    assert.deepEqual(f.cli("destinations", { mode: "push" }).value.remotes, [
+      { name: "origin", url: slashed, repository: null, reasons: [] },
+    ]);
+    // PR mode rejects a drive path as a GitHub repository before any ssh lookup.
+    for (const url of [bare, slashed]) {
+      f.git("remote", "set-url", "origin", url);
+      const pr = f.cli("destinations", { mode: "pr" });
+      assert.equal(pr.exit, 0, JSON.stringify(pr.value));
+      assert.deepEqual(pr.value.remotes, [
+        {
+          name: "origin",
+          url,
+          repository: null,
+          reasons: ["unsupported_pr_repository"],
+        },
+      ]);
+    }
+    assert.equal(
+      existsSync(calls),
+      false,
+      "drive path remote consulted ssh in PR mode",
+    );
+    f.git("remote", "set-url", "origin", "C:remote.git");
+    assert.deepEqual(f.cli("destinations", { mode: "push" }).value.remotes, [
+      {
+        name: "origin",
+        url: null,
+        repository: null,
+        reasons: ["ssh_host_unresolved"],
+      },
+    ]);
+    assert.ok(existsSync(calls), "drive-relative remote did not consult ssh");
+    rmSync(calls);
+    f.git("remote", "set-url", "origin", bare);
+    const inspected = f.cli("inspect", {
+      mode: "push",
+      push: { remote: "origin" },
+    });
+    assert.equal(inspected.exit, 0, JSON.stringify(inspected.value));
+    const materials = f.cli("materials", {
+      reference: inspected.value.reference,
+    });
+    assert.equal(materials.exit, 0, JSON.stringify(materials.value));
+    const message = "docs: add pending line\n";
+    const planned = f.cli("plan", {
+      reference: materials.value.reference,
+      message,
+      newBranch: "docs/pending-line",
+    });
+    assert.equal(planned.exit, 0, JSON.stringify(planned.value));
+    const executed = f.cli("execute", { reference: planned.value.reference });
+    assert.equal(executed.exit, 0, JSON.stringify(executed.value));
+    assert.equal(executed.value.phase, "pushed");
+    assert.deepEqual(executed.value.cleanup, { complete: true, remaining: [] });
+    const head = f.git("rev-parse", "HEAD");
+    assert.equal(f.git("rev-parse", "HEAD^"), parent);
+    assert.equal(f.git("log", "-1", "--format=%B"), message.trim());
+    assert.equal(
+      f.git(
+        "--git-dir",
+        bare,
+        "for-each-ref",
+        "--format=%(refname) %(objectname)",
+      ),
+      `refs/heads/docs/pending-line ${head}\nrefs/heads/main ${parent}`,
+    );
+    assert.equal(existsSync(calls), false, "ssh.exe was consulted");
+  } finally {
+    process.env.PATH = path;
+    delete process.env.COMMIT_WINDOWS_TEST_RECORDER;
+    delete process.env.COMMIT_WINDOWS_TEST_RECORDER_EXIT;
+  }
+});

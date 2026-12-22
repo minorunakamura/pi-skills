@@ -67,6 +67,19 @@
 
 小diff一括／大diffの材料名→返却cursorによる自動page・未表示明示、全Staged検査、private・秘密非出力・未知file保持は共通公開Bun suiteの対応代表で確認する。新PR helper／fixtureにもsource-named testsを持つ。廃止したPython専用の大容量／不正応答／中断／限定分岐例は再建しない。大材料まとめ読取・非object入力拒否・秘密非表示・失敗後停止・所有外保持・既存PR非重複は同じ公開Bun suiteで照合し、任意中断時のcleanup必達は保証しない。証拠／metric／cleanup／全参照実readはPR手順どおり、Rootは別fresh状態で独立確認する。
 
+## Windowsの4入口（終点まで）
+
+[Windows手順](windows.md)でfresh setup→fresh Pi→本当の回答→期待照合→証拠→cleanup／readbackを行う。Git Bash、Node24、Bunの実体、導入済みPi、正常認証が前提。専用USERPROFILE／HOME／TEMP／Git設定／PATHと架空identityで分離するが、sandbox-execに当たる書込拒否はなく、その限界を報告する。上のmacOS代表（修正follow-up／drift／Bun不足停止／曖昧質問／実TUI）はWindowsでは未整備で対象外。
+
+| 機能と入口 | 前提・実操作 | 期待・観測 |
+| --- | --- | --- |
+| commit 通常承認 | remoteなしmain、README pending、対象外untracked。`/skill:commit`、完成提示を読んで同sessionへ実回答 | `details.bun`が`bun.exe`の実体、referenceは正規の`C:\…`。承認前はmainのままStage済み・private準備はstateだけ。承認後に作業branch1件とcommit、元main不変、親／tree／raw本文bytes一致、対象外保持、private準備なし |
+| commit-main | 同じfixture、`/skill:commit-main` | 新branchなし、mainだけ前進。他は同じ |
+| commit-push | `push-fixture.ts setup`のowned local bare（drive pathのremote）。`/skill:commit-push`、通常一括承認 | 承認後に作業branch／commit／固定SHA push1回／upstream。bareの予定branch=HEAD、bare main不変、余分refsなし、gh呼出し0 |
+| commit-pr | `pr-fixture.ts setup`の架空GitHub URL→owned bare、gh／sshは`.exe` launcher＋TS fixture。`/skill:commit-pr`、通常PR、通常一括承認 | pushに加え`pr-state.json`にPR1件（title／body bytes、head／base名と両SHA、非Draft）、`gh.jsonl`のcreate1回、sshは-Gと該当repositoryのpackだけ。fixtureの範囲のPR作成で、実GitHubの実証ではない |
+
+Windows固有の製品保証（ACL、`bun.exe`／`gitleaks.exe`検出、repository引数、drive pathのpush、timeout／cancel停止）は`tests/commit-windows.test.ts`の公開CLI／toolを使う。実Gitleaksは対象外。証拠は`docs/verification/<issue-number>/<一意run>/<case>/`、cleanupは自分の`OWNED`とPIDだけで、未知の`pi-commit-*`は消さない。
+
 ## 後続固定tool（Issue #60）
 
 4入口は両tool必須、後続materials/read/release/plan/execute/cleanupはcommit_workflowのみ。[localの形式修正](local-bun.md#固定tool-同一承認planの形式修正)で同一承認planの余分field拒否→同ref形式修正→commit1回・再承認0、toolなしStage0を確認する。PR中間／完成／終端／部分成功／cleanup不完全は専用手順と公開tool testsで区別する。[reload](commit-inspect.md#実tuiとreload)は再inspectなしの同Bun lookup／cleanupを確認する。宛先候補取得は下記Issue #62の専用代表を使う。

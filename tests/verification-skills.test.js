@@ -222,9 +222,14 @@ await test("verification skills Markdown relative references resolve", async () 
       "diff-review",
     ].map((name) => `skills/commit/references/${name}.md`),
     ".pi/skills/verify-project/SKILL.md",
-    ...["feature-map", "local-bun", "push-bun", "pr-bun", "commit-inspect"].map(
-      (name) => `.pi/skills/verify-project/references/${name}.md`,
-    ),
+    ...[
+      "feature-map",
+      "local-bun",
+      "push-bun",
+      "pr-bun",
+      "commit-inspect",
+      "windows",
+    ].map((name) => `.pi/skills/verify-project/references/${name}.md`),
   ]) {
     const document = new URL(path, repository);
     const source = await readFile(document, "utf8");

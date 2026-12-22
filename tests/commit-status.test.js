@@ -17,7 +17,10 @@ import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import test from "node:test";
+import nodeTest from "node:test";
+
+// Reassigned below so that the POSIX-fixture tests report as skipped on Windows.
+let test = nodeTest;
 
 // Pi supplies these modules; only the host boundary is stubbed in Node tests.
 const hostModules = {
@@ -741,9 +744,18 @@ const scripts = resolve(
   dirname(fileURLToPath(import.meta.url)),
   "../skills/commit/scripts",
 );
-const bun = realpathSync(
-  spawnSync("which", ["bun"], { encoding: "utf8" }).stdout.trim(),
-);
+// The tests below build POSIX fixtures (which, symlinks, /usr/bin/git, #!/bin/sh).
+// Windows reports each as skipped; tests/commit-windows.test.ts covers the tools there.
+const skip =
+  process.platform === "win32"
+    ? "POSIX only: fixtures need symlinks and a POSIX shell"
+    : false;
+test = (name, fn) => nodeTest(name, { skip }, fn);
+const bun = skip
+  ? ""
+  : realpathSync(
+      spawnSync("which", ["bun"], { encoding: "utf8" }).stdout.trim(),
+    );
 
 function inspectFixture(t) {
   const owned = realpathSync(

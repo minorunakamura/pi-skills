@@ -15,7 +15,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { test } from "node:test";
+import { test as nodeTest, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import {
@@ -23,13 +23,25 @@ import {
   fixtureRepository,
 } from "../.pi/skills/verify-project/scripts/pr-fixture.ts";
 
+// Every fixture here is POSIX (which, symlinks, #!/bin/sh hooks, mode bits, /dev/null
+// Git config). Windows reports each test as skipped; tests/commit-windows.test.ts
+// covers the Windows guarantees.
+const skip =
+  process.platform === "win32"
+    ? "POSIX only: fixtures need a POSIX shell"
+    : false;
+function test(name: string, fn: (t: TestContext) => void | Promise<void>) {
+  return nodeTest(name, { skip }, fn);
+}
+
 const scripts = resolve(
   dirname(fileURLToPath(import.meta.url)),
   "../skills/commit/scripts",
 );
-const bun =
-  process.env.VERIFY_BUN ??
-  spawnSync("which", ["bun"], { encoding: "utf8" }).stdout.trim();
+const bun = skip
+  ? ""
+  : (process.env.VERIFY_BUN ??
+    spawnSync("which", ["bun"], { encoding: "utf8" }).stdout.trim());
 
 function fixture(t: { after: (fn: () => void) => void }, unborn = false) {
   const owned = mkdtempSync(join(tmpdir(), "commit-workflow-test-"));

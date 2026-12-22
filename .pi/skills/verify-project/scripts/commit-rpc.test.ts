@@ -13,10 +13,12 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import test from "node:test";
 import { abortRequested, assistantRecord, stopGroup } from "./commit-rpc.ts";
 import { observeCommit } from "./commit-observer.js";
+
+const windows = process.platform === "win32";
 
 await test("commit-rpc records tool-only timing without thinking or signatures", () => {
   const record = assistantRecord({
@@ -34,7 +36,11 @@ await test("commit-rpc records tool-only timing without thinking or signatures",
   assert.equal(JSON.stringify(record).includes("not evidence"), false);
   assert.equal(JSON.stringify(record).includes("thinkingSignature"), false);
 });
-await test("commit-rpc accepts only an owned private regular abort marker", (t) => {
+await test("commit-rpc accepts only an owned private regular abort marker", {
+  skip: windows
+    ? "POSIX only: owner uid, mode bits and symlink fixture"
+    : false,
+}, (t) => {
   const owned = realpathSync(mkdtempSync(join(tmpdir(), "rpc-check-")));
   t.after(() => rmSync(owned, { recursive: true, force: true }));
   const marker = join(owned, "abort");
@@ -108,7 +114,16 @@ createInterface({ input: process.stdin }).on("line", (line) => {
   const run = (name: string, args: string[], valid = false) =>
     spawnSync(
       process.execPath,
-      ["--import", preload, cli, owned, skill, join(owned, name), ...args],
+      [
+        "--import",
+        // Node on Windows accepts an absolute --import only as a file URL.
+        windows ? pathToFileURL(preload).href : preload,
+        cli,
+        owned,
+        skill,
+        join(owned, name),
+        ...args,
+      ],
       {
         cwd: owned,
         env: { ...env, RPC_FIXTURE_CHILD: valid ? "1" : "" },
@@ -145,6 +160,8 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       skill,
       "--tools",
       "read,bash,commit_inspect",
+      "--models",
+      "fixture/fixture",
       "--answer-file",
       answer,
       ...followUps.flatMap((path) => ["--follow-up-file", path]),
@@ -170,6 +187,10 @@ createInterface({ input: process.stdin }).on("line", (line) => {
   );
   assert(launch.args.includes("--append-system-prompt"));
   assert.equal(
+    launch.args[launch.args.indexOf("--models") + 1],
+    "fixture/fixture",
+  );
+  assert.equal(
     launch.args[launch.args.indexOf("--extension") + 1],
     realpathSync(skill),
   );
@@ -193,6 +214,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     readFileSync(marker, "utf8").trim().split("\n")[1],
   ) as { args: string[] };
   assert.equal(defaultLaunch.args.includes("--extension"), false);
+  assert.equal(defaultLaunch.args.includes("--models"), false);
   assert.equal(
     defaultLaunch.args[defaultLaunch.args.indexOf("--tools") + 1],
     "read,bash",

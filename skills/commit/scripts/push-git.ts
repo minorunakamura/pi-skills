@@ -52,6 +52,11 @@ export function pushOptions(value: unknown): PushOptions {
     setUpstream: (input.setUpstream as boolean | undefined) ?? null,
   };
 }
+// Git for Windows treats an absolute drive path (C:\repo.git, C:/repo.git) as a local
+// path, never as the scp-like host "C".
+export function windowsDrivePath(url: string): boolean {
+  return process.platform === "win32" && /^[A-Za-z]:[\\/]/.test(url);
+}
 function config(repo: string, pattern: string): Buffer {
   const result = command(repo, "git", [
     "config",
@@ -109,7 +114,7 @@ export function pushContext(repo: string, remote: string) {
         ...(parsed.port ? ["-p", parsed.port] : []),
       ];
     }
-  } else {
+  } else if (!windowsDrivePath(url)) {
     const match = /^(?:([^/@:]+)@)?([^/:]+):(.+)$/.exec(url);
     if (match) {
       sshHost = match[2];
