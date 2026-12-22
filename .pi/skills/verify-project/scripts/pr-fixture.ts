@@ -6,9 +6,13 @@ import {
   readFileSync,
   writeFileSync,
 } from "node:fs";
-import { resolve, join } from "node:path";
+import { isAbsolute, resolve, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { setupPushFixture } from "./push-fixture.ts";
+import {
+  setupPushFixture,
+  windowsLaunchers,
+  wrapperPath,
+} from "./push-fixture.ts";
 
 export const fixtureRepository = "github.example.invalid/example/project";
 export function setupPrFixture(
@@ -46,11 +50,13 @@ export function configurePrFixture(owned: string, git: string, node: string) {
   );
   for (const name of ["gh", "ssh"]) {
     writeFileSync(
-      join(owned, "bin", name),
+      wrapperPath(owned, name),
       `#!${node}\nimport { runPrFixture } from ${JSON.stringify(pathToFileURL(fileURLToPath(import.meta.url)).href)};\nrunPrFixture(${JSON.stringify(name)},${JSON.stringify(owned)},${JSON.stringify(git)},process.argv.slice(2));\n`,
       { mode: 0o700 },
     );
   }
+  if (process.platform === "win32")
+    windowsLaunchers(owned, node, ["gh", "ssh"]);
 }
 type PullRequest = {
   number: number;
@@ -171,7 +177,12 @@ if (
   const [operation, owned, git, mode, node] = process.argv.slice(2);
   assert.equal(operation, "setup");
   assert(
-    owned?.startsWith("/") && git?.startsWith("/") && node?.startsWith("/"),
+    owned &&
+      isAbsolute(owned) &&
+      git &&
+      isAbsolute(git) &&
+      node &&
+      isAbsolute(node),
   );
   assert(mode === "new" || mode === "existing");
   setupPrFixture(owned, git, node, mode === "existing");

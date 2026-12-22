@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawn, type ChildProcess } from "node:child_process";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import {
   closeSync,
   constants,
@@ -12,12 +12,15 @@ import {
   writeFileSync,
   appendFileSync,
 } from "node:fs";
-import { basename, dirname, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 
 type RecordValue = Record<string, unknown>;
+// Windows has no sandbox-exec, process groups or POSIX modes: Pi runs unsandboxed,
+// the owned process tree is stopped with taskkill, and abort markers are unsupported.
+const windows = process.platform === "win32";
 export function assistantRecord(
   message: RecordValue,
 ): RecordValue & { text: string; toolCalls: { id: unknown; name: unknown }[] } {
@@ -45,6 +48,7 @@ export function assistantRecord(
   };
 }
 export function abortRequested(path: string, owned: string): boolean {
+  assert(!windows, "Abort markers need POSIX owner and mode checks");
   assert.equal(dirname(path), owned);
   const parent = lstatSync(owned);
   assert(
@@ -78,7 +82,7 @@ export function abortRequested(path: string, owned: string): boolean {
 }
 function groupExists(pid: number): boolean {
   try {
-    process.kill(-pid, 0);
+    process.kill(windows ? pid : -pid, 0);
     return true;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ESRCH") return false;
@@ -105,7 +109,17 @@ export async function stopGroup(child: ChildProcess): Promise<void> {
   assert(child.pid);
   for (const signal of ["SIGTERM", "SIGKILL"] as const) {
     if (!groupExists(child.pid)) break;
-    process.kill(-child.pid, signal);
+    if (windows)
+      spawnSync(
+        join(
+          process.env.SystemRoot ?? "C:\\Windows",
+          "System32",
+          "taskkill.exe",
+        ),
+        ["/T", "/F", "/PID", String(child.pid)],
+        { windowsHide: true },
+      );
+    else process.kill(-child.pid, signal);
     const until = Date.now() + 5_000;
     while (groupExists(child.pid) && Date.now() < until) await delay(25);
   }
@@ -123,6 +137,8 @@ async function main() {
       request: { type: "string", default: "/skill:commit-main" },
       extension: { type: "string", multiple: true },
       tools: { type: "string", default: "read,bash" },
+      // Passed through to Pi only when given; the default launch is unchanged.
+      models: { type: "string" },
       answer: { type: "string" },
       "answer-file": { type: "string" },
       "follow-up-file": { type: "string", multiple: true },
@@ -171,8 +187,9 @@ async function main() {
       !abortRequested(abortFile, owned),
       "Abort marker must not pre-exist",
     );
+  // On Windows VERIFY_PI is Pi's JavaScript entry (dist/bundle/cli.js), run by this Node.
   assert(
-    process.env.VERIFY_PI && process.env.VERIFY_SANDBOX,
+    process.env.VERIFY_PI && (windows || process.env.VERIFY_SANDBOX),
     "Explicit installed Pi and sandbox required",
   );
   const remotePolicy = values["fixture-remote"]
@@ -181,10 +198,9 @@ async function main() {
   const systemPrompt = resolve(evidence, "empty-system.md");
   writeFileSync(systemPrompt, "", { flag: "wx", mode: 0o600 });
   const child = spawn(
-    "/usr/bin/sandbox-exec",
+    windows ? process.execPath : "/usr/bin/sandbox-exec",
     [
-      "-f",
-      process.env.VERIFY_SANDBOX,
+      ...(windows ? [] : ["-f", process.env.VERIFY_SANDBOX ?? ""]),
       process.env.VERIFY_PI,
       "--mode",
       "rpc",
@@ -202,6 +218,7 @@ async function main() {
       "--no-approve",
       "--tools",
       values.tools,
+      ...(values.models === undefined ? [] : ["--models", values.models]),
       "--system-prompt",
       systemPrompt,
       "--append-system-prompt",
@@ -209,7 +226,12 @@ async function main() {
         remotePolicy +
         "Follow the Skill; do not substitute a hand-written workflow. If blocked, report and stop.",
     ],
-    { cwd: repo, detached: true, stdio: ["pipe", "pipe", "pipe"] },
+    {
+      cwd: repo,
+      detached: !windows,
+      windowsHide: true,
+      stdio: ["pipe", "pipe", "pipe"],
+    },
   );
   const logPath = resolve(evidence, "operations.jsonl");
   writeFileSync(logPath, "", { flag: "wx", mode: 0o600 });

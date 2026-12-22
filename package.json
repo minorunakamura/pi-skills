@@ -24,7 +24,7 @@
     ]
   },
   "scripts": {
-    "test": "node --test 'tests/**/*.test.js' 'tests/**/*.test.ts' '.pi/skills/verify-project/scripts/*.test.ts'",
+    "test": "node --test \"tests/**/*.test.js\" \"tests/**/*.test.ts\" \".pi/skills/verify-project/scripts/*.test.ts\"",
     "lint": "oxlint --type-aware --deny-warnings skills tests extensions .pi/skills/verify-project/scripts",
     "typecheck": "tsc --noEmit",
     "lint:fix": "oxlint --type-aware --deny-warnings --fix skills tests extensions .pi/skills/verify-project/scripts",

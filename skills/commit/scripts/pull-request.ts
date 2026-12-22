@@ -1,7 +1,12 @@
 import { displayPath, splitNull } from "./commit-state.ts";
 import { command, git, line, requireThat } from "./local-git.ts";
 import { digest, object } from "./private-files.ts";
-import { remoteState, type PushContext, type RemoteState } from "./push-git.ts";
+import {
+  remoteState,
+  windowsDrivePath,
+  type PushContext,
+  type RemoteState,
+} from "./push-git.ts";
 
 export type PrOptions = {
   repository: string;
@@ -97,6 +102,7 @@ export function repositoryFromUrl(repo: string, url: string) {
       host = rows[0].slice(9);
     }
   } else {
+    requireThat(!windowsDrivePath(url), "github_remote_mismatch");
     const match = /^(?:([^/@:]+)@)?([^/:]+):(.+)$/.exec(url);
     requireThat(match, "github_remote_mismatch");
     const result = command(repo, "ssh", [

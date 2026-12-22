@@ -286,7 +286,13 @@ function release(ref: Reference) {
 function scan(repo: string, diff: Buffer): "passed" | "unavailable" {
   const scanner = (process.env.PATH ?? "/usr/bin:/bin")
     .split(delimiter)
-    .map((directory) => resolve(repo, directory, "gitleaks"))
+    .map((directory) =>
+      resolve(
+        repo,
+        directory,
+        process.platform === "win32" ? "gitleaks.exe" : "gitleaks",
+      ),
+    )
     .find((path) => {
       try {
         accessSync(path, constants.X_OK);

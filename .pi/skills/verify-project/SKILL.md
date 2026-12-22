@@ -1,6 +1,6 @@
 ---
 name: verify-project
-description: Verify pi-skills commit_inspect acquisition, real TUI/nonTUI display, cancellation and reload, or local commit Bun branch planning, approval, default ambiguity and required-Bun stops through fresh Pi, push via Bun and local bare, or PR via Bun with same-repository fixtures in disposable environments.
+description: Verify pi-skills commit_inspect acquisition, real TUI/nonTUI display, cancellation and reload, or local commit Bun branch planning, approval, default ambiguity and required-Bun stops through fresh Pi, push via Bun and local bare, or PR via Bun with same-repository fixtures in disposable environments, including the four commit entries end to end on Windows.
 ---
 
 # pi-skills の対象機能を直接確認する
@@ -11,9 +11,11 @@ description: Verify pi-skills commit_inspect acquisition, real TUI/nonTUI displa
 
 **commit-prは[PR用Bun／修正／部分成功／runtime停止手順](references/pr-bun.md)**を使う。未指定remote／repositoryのlocal候補取得、新commit／既存HEAD／PR-only／全state既存PR、固定文章と片側修正・設定再準備、commit後／送信後driftを同一repositoryの架空GitHub URL→owned local bare／TS gh+ssh fixtureで照合する。廃止したPython専用手順は使わず、共有保証は公開Bun suiteと各専用手順で確認する。
 
+**Windowsでは[Windows手順](references/windows.md)**だけを使う。commit／commit-main／commit-push／commit-prを1回ずつ終点まで通す代表で、上のmacOS手順（sandbox-exec／tmux前提）の他の代表はWindowsでは未整備。書込拒否がない等の限界は同手順に従って報告する。
+
 ## 分離・証拠・再利用
 
-各専用手順のfresh setupを使う。macOS sandbox-exec／専用HOME/PATH/TMPDIR/Git設定／架空identity／導入済みNode24・Bun・Pi／正常な既存Pi認証が必要。source書込拒否／owned成功を確認し、ambient Extensions/MCP/context、自動install、実repository／実remote mutationは禁止。authの独自read／copy／logを行わず、通常認証のrefresh／lockだけを許可する。権限・必須component不足は安全条件を迂回せず不足／未確認を報告する。
+各専用手順のfresh setupを使う。Windowsの分離と前提はWindows手順のものに読み替える。macOS sandbox-exec／専用HOME/PATH/TMPDIR/Git設定／架空identity／導入済みNode24・Bun・Pi／正常な既存Pi認証が必要。source書込拒否／owned成功を確認し、ambient Extensions/MCP/context、自動install、実repository／実remote mutationは禁止。authの独自read／copy／logを行わず、通常認証のrefresh／lockだけを許可する。権限・必須component不足は安全条件を迂回せず不足／未確認を報告する。
 
 証拠は既存ignore対象のdocs/verification/<issue-number>/<一意run>/。source版／dirty／起動前digest／環境、操作とcommand exit、期待／実観測／成否／未確認、必要最小限のfixture logとmetric、cleanupを保存する。秘密・auth・不要raw logは残さず、Mapにrun履歴を混ぜない。run中source／手順／helper／driverを編集しない。失敗試行も隠さず、以前の版の成功を変更後へ流用しない。
 
