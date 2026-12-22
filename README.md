@@ -14,6 +14,7 @@
 | [technical-writing](skills/technical-writing/SKILL.md) | 仕様書・設計書・Plan などを、意味を保ちながら読みやすい日本語に整えます。 |
 | [create-verification-skill](skills/create-verification-skill/SKILL.md) | プロジェクト専用の検証 Skill と Feature Map を作り、少なくとも一機能を実操作して確かめます。 |
 | [maintain-verification-skill](skills/maintain-verification-skill/SKILL.md) | 既存の検証 Skill の全 Map を source と実操作で点検し、検証資産を保守します。製品不具合・前提不足は区別して報告します。 |
+| [create-pi-extension](skills/create-pi-extension/SKILL.md) | Pi extension を、決まったディレクトリ構成と pnpm・Biome・oxlint・Vitest の構成で作成・拡張します。 |
 
 ## インストール
 
