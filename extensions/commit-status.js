@@ -276,8 +276,9 @@ function nativeBun(bun) {
 }
 
 function discoverBun() {
+  const name = process.platform === "win32" ? "bun.exe" : "bun";
   for (const directory of (process.env.PATH ?? "").split(delimiter)) {
-    const candidate = resolve(directory || ".", "bun");
+    const candidate = resolve(directory || ".", name);
     try {
       accessSync(candidate, constants.X_OK);
     } catch {
@@ -289,6 +290,71 @@ function discoverBun() {
     return bun;
   }
   throw new Error("Bun executable required");
+}
+
+function supportedBunVersion(stdout) {
+  const version = /^(\d+)\.(\d+)\.(\d+)\r?\n?$/.exec(stdout);
+  return (
+    version !== null &&
+    (Number(version[1]) > 1 ||
+      (Number(version[1]) === 1 && Number(version[2]) >= 3))
+  );
+}
+
+// Windows only: a version manager shim on PATH is a native executable that starts a
+// different Bun depending on cwd. Ask the probed Bun for its own executable and use
+// only that one. Returns no bun when the executable cannot be confirmed.
+async function windowsBunExecutable(bun, scripts, signal) {
+  const printed = await runBun(
+    bun,
+    scripts,
+    ["--print", "process.execPath"],
+    "",
+    signal,
+    5000,
+    4096,
+  );
+  const failed = { failure: printed.failure, exited: printed.exited };
+  if (printed.failure || printed.code !== 0 || !printed.exited) return failed;
+  try {
+    const reported = printed.stdout.replace(/\r?\n$/, "");
+    if (!isAbsolute(reported)) return failed;
+    accessSync(reported, constants.X_OK);
+    const executable = realpathSync(reported);
+    if (executable === bun) return { bun, exited: true };
+    if (!statSync(executable).isFile()) return failed;
+    nativeBun(executable);
+    const probe = await runBun(
+      executable,
+      scripts,
+      ["--version"],
+      "",
+      signal,
+      5000,
+      4096,
+    );
+    return probe.failure ||
+      probe.code !== 0 ||
+      !probe.exited ||
+      !supportedBunVersion(probe.stdout)
+      ? { failure: probe.failure, exited: probe.exited }
+      : { bun: executable, exited: true };
+  } catch {
+    return failed;
+  }
+}
+
+// The real repository root as the caller wrote it. Windows callers may write "/" or
+// another letter case for the same path, so the canonical form is used afterwards;
+// a path through a junction or symlink is still not the root.
+function canonicalRepository(repository) {
+  if (process.platform !== "win32")
+    return realpathSync(repository) === repository ? repository : undefined;
+  const canonical = realpathSync.native(repository);
+  const comparable = (path) => path.replaceAll("/", "\\").toLowerCase();
+  return comparable(canonical) === comparable(repository)
+    ? canonical
+    : undefined;
 }
 
 // Fixed Bun invocations only. Never expose raw child output on failures.
@@ -631,9 +697,10 @@ export default function (pi) {
       let processExitConfirmed = true;
       let stage = "inspect_evidence_unavailable";
       try {
-        const { repository, operation, input } = params;
+        const { operation, input } = params;
+        const repository = canonicalRepository(params.repository);
         if (
-          realpathSync(repository) !== repository ||
+          repository === undefined ||
           (operation !== "destinations" &&
             input.reference.repository !== repository)
         )
@@ -641,7 +708,10 @@ export default function (pi) {
             childStarted,
             processExitConfirmed,
           });
-        const bun =
+        if (operation === "destinations")
+          stage =
+            "Bun 1.3.0+ executable required; discovery or protected probe failed";
+        let bun =
           operation === "destinations"
             ? discoverBun()
             : inspectBun(ctx, input.reference);
@@ -663,19 +733,26 @@ export default function (pi) {
           4096,
         );
         processExitConfirmed = probe.exited;
-        const version = /^(\d+)\.(\d+)\.(\d+)\r?\n?$/.exec(probe.stdout);
         if (
           probe.failure ||
           probe.code !== 0 ||
           !probe.exited ||
-          !version ||
-          Number(version[1]) < 1 ||
-          (Number(version[1]) === 1 && Number(version[2]) < 3)
+          !supportedBunVersion(probe.stdout)
         )
           return inspectFailure(
             probe.failure === "cancelled" ? "cancelled" : stage,
             { childStarted, processExitConfirmed },
           );
+        if (operation === "destinations" && process.platform === "win32") {
+          const resolved = await windowsBunExecutable(bun, scripts, signal);
+          processExitConfirmed = resolved.exited;
+          if (!resolved.bun)
+            return inspectFailure(
+              resolved.failure === "cancelled" ? "cancelled" : stage,
+              { childStarted, processExitConfirmed },
+            );
+          bun = resolved.bun;
+        }
         stage = "workflow_result_unknown";
         const limits = {
           destinations: [600_000, 1024 * 1024],
@@ -845,8 +922,11 @@ export default function (pi) {
       let processExitConfirmed = true;
       let stage = "invalid_input";
       try {
-        const { repository, input } = params;
+        const { input } = params;
         const parsed = JSON.parse(input);
+        const repository = isAbsolute(params.repository)
+          ? canonicalRepository(params.repository)
+          : undefined;
         if (
           Object.keys(params).some(
             (key) => !["repository", "input"].includes(key),
@@ -857,8 +937,7 @@ export default function (pi) {
             (key) =>
               !["scope", "mode", "newBranch", "push", "pr"].includes(key),
           ) ||
-          !isAbsolute(repository) ||
-          realpathSync(repository) !== repository
+          repository === undefined
         )
           return inspectFailure("invalid_input", { processExitConfirmed });
         stage =
@@ -889,13 +968,18 @@ export default function (pi) {
               processExitConfirmed,
             },
           );
-        const version = /^(\d+)\.(\d+)\.(\d+)\r?\n?$/.exec(probe.stdout);
-        if (
-          !version ||
-          Number(version[1]) < 1 ||
-          (Number(version[1]) === 1 && Number(version[2]) < 3)
-        )
+        if (!supportedBunVersion(probe.stdout))
           return inspectFailure(stage, { bun, processExitConfirmed });
+        if (process.platform === "win32") {
+          const resolved = await windowsBunExecutable(bun, scripts, signal);
+          processExitConfirmed = resolved.exited;
+          if (!resolved.bun)
+            return inspectFailure(
+              resolved.failure === "cancelled" ? "cancelled" : stage,
+              { bun, probeFailure: resolved.failure, processExitConfirmed },
+            );
+          bun = resolved.bun;
+        }
         stage = "inspect_failed";
         const inspected = await runBun(
           bun,

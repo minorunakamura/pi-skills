@@ -1,5 +1,5 @@
 import { existsSync, readFileSync, realpathSync } from "node:fs";
-import { dirname, isAbsolute, join, normalize, relative } from "node:path";
+import { dirname, isAbsolute, join, normalize, relative, sep } from "node:path";
 import { command, git, line, localDefault, requireThat } from "./local-git.ts";
 import { digest, object } from "./private-files.ts";
 
@@ -170,6 +170,13 @@ export function sameSnapshot(repo: string, expected: Snapshot): void {
     "repository_drift",
   );
 }
+function outsideRepository(pathFromRepository: string): boolean {
+  return (
+    pathFromRepository === ".." ||
+    pathFromRepository.startsWith(`..${sep}`) ||
+    isAbsolute(pathFromRepository)
+  );
+}
 export function scope(value: unknown, repo: string): Scope {
   if (value === undefined) return { kind: "all" };
   const input = object(value);
@@ -189,19 +196,19 @@ export function scope(value: unknown, repo: string): Scope {
         !isAbsolute(path),
       "invalid_literal_path",
     );
-    const normalized = normalize(path).replace(/\/$/, "");
-    requireThat(
-      normalized !== ".." && !normalized.startsWith("../"),
-      "path_outside_repository",
+    const normalized = normalize(path).replace(
+      sep === "\\" ? /\\$/ : /\/$/,
+      "",
     );
+    requireThat(!outsideRepository(normalized), "path_outside_repository");
     let parent = normalized === "." ? repo : dirname(join(repo, normalized));
     while (!existsSync(parent)) parent = dirname(parent);
     const actual = relative(repo, realpathSync(parent));
-    requireThat(
-      actual !== ".." && !actual.startsWith("../"),
-      "path_outside_repository",
-    );
-    return normalized;
+    requireThat(!outsideRepository(actual), "path_outside_repository");
+    // Git reports paths with "/"; Windows normalize() returns "\\".
+    return process.platform === "win32"
+      ? normalized.replaceAll("\\", "/")
+      : normalized;
   });
   return { kind: "paths", paths: [...new Set(paths)] };
 }

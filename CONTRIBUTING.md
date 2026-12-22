@@ -31,6 +31,12 @@ materialsで全Staged diffをGitleaks検査します。未導入だけunavailabl
 
 完成文章は承認前にrepo外private directory0700／file0600へ排他的保持。owner／非symlink／regular file／実体／bytes digest・repo／runを照合し、修正時は旧版削除成功後だけ新参照を返します。executeは参照だけで文章／設定を再送せず、途中LLM判断／処理コード生成なし。通常hooks、raw本文（末尾LFなし入力への1 LF追加だけ許容）／全親／tree／branch ref／index／他refsを事後照合します。失敗／drift／成否不明で後続停止し、Git成功応答後の確認失敗・cleanup失敗を区別します。所有実体だけcleanupし未知sentinel／他実行は消しません。完全atomic性・任意強制中断時のcleanup／報告必達は保証しません。
 
+WindowsにはPOSIXのmode／uidがないため、private準備はACLで同じ保護をします。`bun:ffi`（Bunが実験的としている機能）でWindows APIを呼び、directoryを最初から「所有者が自分、継承なし、DACLが自分への許可だけ」で作成します（既存名なら失敗）。fileは`"wx"`で排他的に作り、directoryのDACLを継承します。作成直後と読み取り・保存・削除前に、directory／fileの所有者とDACL（全項目が自分への許可）を検査し、`bun:ffi`を読み込めない場合を含め検査できなければ失敗とします。owner以外の既存照合（非symlink／regular file／実体／bytes digest・repo／run）は全OSで同じです。
+
+Bunの検出はWindowsではPATHの`bun.exe`が対象です。version管理toolのshimはcwdで起動先が変わるnative実行fileなので、versionのprobe後に同じ保護つき起動で`--print process.execPath`を1回実行して実体を突き止め、別pathなら実体にも既存の検査とversion確認をかけます。通らなければ停止し、以後と`details.bun`は実体だけを使います。`commit_inspect`と`commit_workflow`の`destinations`の両方に適用し、`destinations`での検出失敗は`inspect_evidence_unavailable`ではなく`commit_inspect`と同じ`Bun 1.3.0+ executable required; discovery or protected probe failed`を返します。
+
+repository引数はWindowsでは`C:\…`に加えて`C:/…`も受け付けます。`realpathSync.native()`の結果と区切り文字・大文字小文字を除いて一致する場合だけ通し、以後とreferenceには正規の形（`C:\…`）を使います。junction／symlink経由のpathは拒否します。macOS／Linuxは`realpath`との厳密比較のままです。repository外の判定は`node:path`の`sep`を使い（`..`または`..`＋区切り文字で始まる）、`relative()`が絶対pathを返す場合（別drive）も外とします。paths指定はWindowsでは`\`を`/`に直して扱います。
+
 ### 後続の固定tool境界
 
 model-onlyの `commit_workflow` は `{repository,operation,input}` を受け、inputはJSON objectです。固定operationは destinations/materials/read/release/plan/execute/cleanup。executeのinputは完全referenceだけで、Bun/config/entrypoint/cwd/env/timeout/commandは公開しません。Piの公開 `executionMode: 'sequential'` で同じturnの並列起動を避け、既存spawn＋stdinとCLIのGit検証・通常hooksを再利用します。複数stepと子command各60秒を考慮してoperation別の時間／出力上限を固定します。
@@ -136,6 +142,8 @@ pnpm test
 `pnpm lint`はoxlint + oxlint-tsgolintのtype-aware lint（--type-aware --deny-warnings）、`pnpm typecheck`はtsc --noEmit、formatはBiome専用（linter/assist無効）、testはNode24標準node:test／node:assertのTS直接実行と既存JS testsです。製品TS・tests・fixture・隠し`.pi/skills/verify-project/scripts` helperを収集し、最寄りtsconfigを整合します。warningはsource修正で0にし、quiet／一括disable／除外で隠しません。devDependenciesとlockはexact version固定、追加製品npm依存・build成果物はありません。
 
 `tests/commit-workflow.test.ts`は実Gitと保護起動したBun公開CLIを使い、scope／部分Stage／default／全Staged検査／通常hooks／raw本文／固定SHA／PR非重複／drift後停止／private所有物とcleanupを検証します。scanner・gh・SSHはowned fixtureで観測し、実remoteやGitHubには接続しません。回帰テストはGitとPOSIX環境が対象です。表示extensionのNode testsはPi提供module境界だけをstubにし、色・部分Stage・rename・競合・制御文字escape・不正JSON・TUI以外の表示を確認します。Pi本体の追加installや外部接続は不要です。Pi提供moduleはoptional peer dependency、`pnpm-workspace.yaml`でpeer自動installを無効化し、SDKを二重導入しません。
+
+Windows固有の保証（`bun.exe`の検出、ACLつきprivate準備と改ざん拒否、repository引数、paths指定、エラー名）は`tests/commit-windows.test.ts`で確認します。Windowsで`node --test tests/commit-windows.test.ts`を実行します。使うBunは`VERIFY_BUN`に`bun.exe`の絶対pathを渡して選べ、未指定ならPATHの`bun.exe`です。Windows以外では全件skipと表示されます。shimから実体への解決はこのテストの対象外です。現時点でWindowsの`pnpm test`はglobが0件になり、既存テストはPOSIX専用です。
 
 ### 変更対象から検証を選ぶ
 

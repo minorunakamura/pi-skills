@@ -6,7 +6,7 @@
 
 4入口すべて `commit_inspect` と `commit_workflow` の両方が必須。開始時からtool未導入／非公開なら不足を案内し、Stageを含むGit変更前に停止する。pi-skills packageのextension（extensions/commit-status.js）を導入・有効化し、新sessionまたは `/reload` で両toolを公開してから開始する。手書きCLI fallback／旧Python／runtime自動install／PATH・利用者設定変更は禁止。旧表示toolは使わない。
 
-対象repositoryの実ルート絶対pathを確認する。対象欠落なら停止し、配布元repositoryへfallbackしない。開始時に `commit_inspect` を実repositoryと入口の明示modeを含むJSON文字列で**直接1回**呼ぶ。例：`{"repository":"/absolute/repo","input":"{\"mode\":\"commit\"}"}`。手動Bun probe／CLI inspect／JSON転記／一覧重複表示は不要。完全な `{bun,result}` を保持し、`result.reference` を無改変で採用する。
+対象repositoryの実ルート絶対pathを確認する。対象欠落なら停止し、配布元repositoryへfallbackしない。開始時に `commit_inspect` を実repositoryと入口の明示modeを含むJSON文字列で**直接1回**呼ぶ。例：`{"repository":"/absolute/repo","input":"{\"mode\":\"commit\"}"}`。Windowsのrepositoryは`C:\absolute\repo`の形（JSON文字列内では`\`を`\\`と書く）。`C:/absolute/repo`も受け付け、toolが正規の形（`C:\…`）に直して使い、referenceにも正規の形が入る。junction／symlink経由のpathは拒否する。手動Bun probe／CLI inspect／JSON転記／一覧重複表示は不要。完全な `{bun,result}` を保持し、`result.reference` を無改変で採用する。
 
 後続は全て `commit_workflow` を直接呼ぶ。入力は `{repository,operation,input}`、inputは**JSON object（文字列ではない）**。後続operationは `materials/read/release/plan/execute/cleanup`。push／PRだけは必要時にinspect前のreference不要 `destinations` を使う（各専用手順）。local2入口には追加しない。例：`{"repository":"/absolute/repo","operation":"materials","input":{"reference":REFERENCE}}`。以後の各節のJSONはこのinputに渡す。Bun/config/entrypoint/cwd/env/timeout/commandを渡したり起動コマンドを生成したりしない。現在の会話branchの該当run・repository・directory・dev/inoに一致する最終成功inspectのdetails.bunだけをtoolが使う。filesは遷移するため、各応答の新referenceをcallerが採用する。toolは最新reference・承認・復旧状態を履歴から推定しない。reload後も同じ証拠が必要で、欠落／矛盾／別branchなら停止し、PATH再探索や再inspectで救済しない。
 
@@ -22,7 +22,7 @@ Bun 1.3.0以上の確認不能／不在／非対応は停止する。同じ絶�
 
 inputは入口の`mode`（`"commit"`／`"commit-main"`）を必ず指定する。scope省略は全変更。例：`{"mode":"commit","scope":{"kind":"staged"}}`（既存Stagedだけ）、`{"mode":"commit","scope":{"kind":"paths","paths":["README.md","literal directory"]}}`。明示新branch指定はcommitだけ`newBranch:"docs/example"`を追加し、Stage前に形式／未存在／namespace衝突／残存upstream設定を確認する。意味から生成するbranch名は材料取得後まで要求しない。直接default commit・既存branch切替・push／PR等の矛盾指示はassistantがinspect後もStage前に止め、commit-main等の対応入口を案内する。CLI成功で矛盾解消を推定しない。pathsはルート相対literal path（`.`は全ルート対象）。空白・改行・`:(glob)`等をshellやglobとして解釈しない。scopeをrepository外へ広げない。
 
-結果の`reference`を**完全にそのまま**保持する。JSONを手で再構成・field削除・根拠更新しない。これはrepo外0700／file0600の今回のprivate準備への参照であり、承認token・永続stateではない。owner／非symlink／regular file／実体／bytes digestと別repo／別runをCLIが照合する。
+結果の`reference`を**完全にそのまま**保持する。JSONを手で再構成・field削除・根拠更新しない。これはrepo外0700／file0600（WindowsはmodeではなくACLで同じ保護：所有者が自分、DACLが自分への許可だけ）の今回のprivate準備への参照であり、承認token・永続stateではない。owner／非symlink／regular file／実体／bytes digestと別repo／別runをCLIが照合する。
 
 - `branch`・`head`・`changes`はtoolの取得結果から表示される。TUIでは同じ一覧を通常assistantへ繰り返さず、非TUIではcontentの色なし一覧を使う。toolなしの経路はない。意味判断・実質問・明示承認は通常assistantの可視textで行う。完成文章・操作一式の提示は§3のTUI／非TUI別規則に従い、inspect一覧・tool content・bash stdoutを承認表示に使わない。提示・補足・質問はthinkingではなく可視textに書く。
 - defaultの根拠は全local remote HEADのsymbolic target・解決OID、対応remote・順序付きfetch設定。宛先tracking refから送信元branchへの逆mappingであり、末尾名やorigin名だけで決めない。一意defaultを優先し、真に情報なしだけmain／master fallback。競合・broken・orphan・non-symbolic・不明mapping・観測失敗は情報なしではない。ローカル情報は古い可能性があり、最新remote defaultは保証しない。通信・補修しない。
