@@ -4,6 +4,7 @@ import { isAbsolute } from "node:path";
 const object = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const text = (v) => typeof v === "string";
 const integer = (v) => Number.isSafeInteger(v) && v >= 0;
+const decimal = (v) => text(v) && /^\d+$/.test(v);
 const strings = (v) => Array.isArray(v) && v.every(text);
 const keys = (v, required, optional = []) =>
   object(v) &&
@@ -37,8 +38,8 @@ export function validReference(v) {
     isAbsolute(v.directory) &&
     text(v.run) &&
     /^[a-f\d-]{36}$/.test(v.run) &&
-    integer(v.dev) &&
-    integer(v.ino) &&
+    decimal(v.dev) &&
+    decimal(v.ino) &&
     object(v.files) &&
     Object.keys(v.files).length > 0 &&
     Object.entries(v.files).every(
@@ -46,8 +47,8 @@ export function validReference(v) {
         (/^state-[a-f\d-]+\.json$/.test(name) ||
           names.some((n) => name === `${n}.bin`)) &&
         keys(id, ["dev", "ino", "bytes", "digest"]) &&
-        integer(id.dev) &&
-        integer(id.ino) &&
+        decimal(id.dev) &&
+        decimal(id.ino) &&
         integer(id.bytes) &&
         digest(id.digest),
     )

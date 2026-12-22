@@ -1350,6 +1350,38 @@ await test("commit_workflow rejects extra execute input before launch and preser
   assert.equal(result.details.inputCorrectionAllowed, true);
   assert.deepEqual(readFileSync(join(reference.directory, stateName)), before);
   assert.deepEqual(readFileSync(join(f.repo, ".git/index")), index);
+  for (const numeric of [
+    { ...reference, dev: Number(reference.dev) },
+    {
+      ...reference,
+      files: {
+        [stateName]: {
+          ...reference.files[stateName],
+          ino: Number(reference.files[stateName].ino),
+        },
+      },
+    },
+  ]) {
+    const denied = await workflow.execute(
+      "numeric",
+      {
+        repository: f.repo,
+        operation: "cleanup",
+        input: { reference: numeric },
+      },
+      undefined,
+      undefined,
+      {
+        sessionManager: {
+          getBranch() {
+            assert.fail("input rejection must precede Bun lookup");
+          },
+        },
+      },
+    );
+    assert.equal(denied.details.error, "input_rejected");
+    assert.equal(denied.details.childStarted, false);
+  }
   f.cli("cleanup", reference);
 });
 
@@ -1667,7 +1699,9 @@ await test("commit_workflow denies conflicting, incomplete or non-final Bun evid
   for (const key of ["repository", "directory", "dev", "ino"]) {
     const entry = structuredClone(valid);
     entry.message.details.result.reference[key] =
-      typeof f.reference[key] === "number" ? f.reference[key] + 1 : "/other";
+      key === "dev" || key === "ino"
+        ? String(BigInt(f.reference[key]) + 1n)
+        : "/other";
     variants.push([entry]);
   }
   const missing = structuredClone(valid);
