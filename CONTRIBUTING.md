@@ -35,7 +35,7 @@ materialsで全Staged diffをGitleaks検査します。未導入だけunavailabl
 
 model-onlyの `commit_workflow` は `{repository,operation,input}` を受け、inputはJSON objectです。固定operationは destinations/materials/read/release/plan/execute/cleanup。executeのinputは完全referenceだけで、Bun/config/entrypoint/cwd/env/timeout/commandは公開しません。Piの公開 `executionMode: 'sequential'` で同じturnの並列起動を避け、既存spawn＋stdinとCLIのGit検証・通常hooksを再利用します。複数stepと子command各60秒を考慮してoperation別の時間／出力上限を固定します。
 
-Bun lookupは `ctx.sessionManager.getBranch()` のmessage/toolResult/commit_inspect最終isError=falseだけ。完全検証済みdetails.bunを、caller referenceのrun/repository/directory/dev/ino一致で一意に特定し、遷移するfilesは一致を要求しません。途中update・通常text・失敗・別branch・別repo・証拠不足／矛盾は使いません。同じ絶対実体・実行可能性・保護probeを再確認し、PATH再探索しません。reload後もこの証拠が必要です。最新reference・承認・復旧状態を履歴から導出せず、callerの完全referenceの所有／digest／phaseはCLIが検証します。
+Bun lookupは `ctx.sessionManager.getBranch()` のmessage/toolResult/commit_inspect最終isError=falseだけ。完全検証済みdetails.bunを、caller referenceのrun/repository/directory/dev/ino一致で一意に特定し、遷移するfilesは一致を要求しません。referenceのdev／ino（directoryとfiles各identity）はbigint statから得た10進文字列（`/^\d+$/`）で、数値は拒否し、互換変換はしません。途中update・通常text・失敗・別branch・別repo・証拠不足／矛盾は使いません。同じ絶対実体・実行可能性・保護probeを再確認し、PATH再探索しません。reload後もこの証拠が必要です。最新reference・承認・復旧状態を履歴から導出せず、callerの完全referenceの所有／digest／phaseはCLIが検証します。
 
 正常応答は終了確認／exit0／完全JSONと操作別検証が必要です。materialsとempty、phaseなしread／release、完成planとPR中間materials(executable=false)、already_pushed／existing_pr終端、executeのcommitted／pushed／already_pushed／existing_pr／pr_created、cleanupのcancelled／stagedChangesPreserved／complete／remainingを区別します。固定文章・新reference・部分成功・cleanup不完全を落とさず、contentとdetailsを同じ検証済みデータから作ります。未知field・生scanner／hook／child出力は返しません。
 
@@ -63,7 +63,7 @@ private準備／Stage／設定書込・補修／fetch／ls-remote／push／ghな
 
 応答は`{fixed:true,parts:[...],next:CURSOR_OR_NULL,done:BOOLEAN,unread:[残る材料名]}`。本文partは`{name,offset,length,totalBytes,encoding,text}`（byte位置／長さ）、一覧partは`{name,offset,count,totalCount,items}`（要素位置／数）です。read応答をJSON.stringifyした全体が32768 bytes以下で、escape・base64・metadata・cursor・next/doneを含みます。tool contentは同じJSONを一度だけ載せ、referenceを重複追加しません（Pi details／描画wrapper全体の上限ではありません）。有効UTF-8の文字境界とBOM bytesを保ち、不正UTF-8／NULを含むbinaryはbase64でlosslessに返します。
 
-cursorは自己完結JSON object`{binding,materials,index,offset}`。bindingは完全referenceのrepository/directory/run/dev/ino／名前順のfiles identityと材料名列／位置を結ぶSHA-256です。保存先・registry・署名・承認tokenではなく、認可は従来の所有／digest検証です。別run／reference／材料、改変、不正・非整数・負数・範囲外・UTF-8途中位置を拒否します。assistantはcursorを無改変で渡すだけで、offset加算／length計算をしません。
+cursorは自己完結JSON object`{binding,materials,index,offset}`。bindingは完全referenceのrepository/directory/run/dev/ino／名前順のfiles identityと材料名列／位置を結ぶSHA-256です（dev／inoは10進文字列のまま結びます）。保存先・registry・署名・承認tokenではなく、認可は従来の所有／digest検証です。別run／reference／材料、改変、不正・非整数・負数・範囲外・UTF-8途中位置を拒否します。assistantはcursorを無改変で渡すだけで、offset加算／length計算をしません。
 
 空／EOFは正常終了、未読時はstrict progressまたは明示エラー。`done=true,next=null,unread=[]`は要求材料の送出完了だけで、理解・安全認定ではありません。不可分要素の`material_display_budget_exceeded`で同cursorを無限retryしません。開発用CLIの旧parts/fileOffset/fileCountは別schemaで残し、新旧混在は拒否します。旧readの予算超過だけは従来のmaterialsPreserved／縮小再読取を維持。全Staged scanner、固定材料、plan/release/cleanupの安全規則は変えません。
 

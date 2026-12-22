@@ -111,6 +111,7 @@ const strings = (value) =>
   Array.isArray(value) && value.every((item) => typeof item === "string");
 const nullableString = (value) => value === null || typeof value === "string";
 const integer = (value) => Number.isSafeInteger(value) && value >= 0;
+const decimal = (value) => typeof value === "string" && /^\d+$/.test(value);
 
 function inspectResult(json, repository, mode) {
   const result = parseStatus(json);
@@ -131,16 +132,16 @@ function inspectResult(json, repository, mode) {
     ref.repository !== repository ||
     typeof ref.run !== "string" ||
     !ref.run ||
-    !integer(ref.dev) ||
-    !integer(ref.ino) ||
+    !decimal(ref.dev) ||
+    !decimal(ref.ino) ||
     !object(ref.files) ||
     Object.keys(ref.files).length === 0 ||
     Object.entries(ref.files).some(
       ([name, identity]) =>
         !/^state-[\da-f-]+\.json$/.test(name) ||
         !object(identity) ||
-        !integer(identity.dev) ||
-        !integer(identity.ino) ||
+        !decimal(identity.dev) ||
+        !decimal(identity.ino) ||
         !integer(identity.bytes) ||
         typeof identity.digest !== "string" ||
         !/^[\da-f]{64}$/.test(identity.digest),

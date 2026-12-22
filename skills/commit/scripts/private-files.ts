@@ -17,15 +17,15 @@ import { basename, isAbsolute, join, relative } from "node:path";
 import { requireThat } from "./local-git.ts";
 
 export type Identity = {
-  dev: number;
-  ino: number;
+  dev: string;
+  ino: string;
   bytes: number;
   digest: string;
 };
 export type Reference = {
   directory: string;
-  dev: number;
-  ino: number;
+  dev: string;
+  ino: string;
   run: string;
   repository: string;
   files: Record<string, Identity>;
@@ -51,8 +51,10 @@ export function reference(value: unknown, repository: string): Reference {
       isAbsolute(ref.directory) &&
       typeof ref.run === "string" &&
       ref.repository === repository &&
-      typeof ref.dev === "number" &&
-      typeof ref.ino === "number",
+      typeof ref.dev === "string" &&
+      /^\d+$/.test(ref.dev) &&
+      typeof ref.ino === "string" &&
+      /^\d+$/.test(ref.ino),
     "invalid_reference",
   );
   requireThat(
@@ -66,14 +68,14 @@ export function reference(value: unknown, repository: string): Reference {
   return result;
 }
 function checkDirectory(ref: Reference) {
-  const info = lstatSync(ref.directory);
+  const info = lstatSync(ref.directory, { bigint: true });
   requireThat(
     info.isDirectory() &&
       !info.isSymbolicLink() &&
-      info.uid === process.getuid?.() &&
-      (info.mode & 0o777) === 0o700 &&
-      info.dev === ref.dev &&
-      info.ino === ref.ino &&
+      Number(info.uid) === process.getuid?.() &&
+      (Number(info.mode) & 0o777) === 0o700 &&
+      String(info.dev) === ref.dev &&
+      String(info.ino) === ref.ino &&
       realpathSync(ref.directory) === ref.directory,
     "private_directory_changed",
   );
@@ -85,12 +87,15 @@ export function createPrivate(repository: string): Reference {
     encoding: "utf8",
   });
   // umask may remove permissions, never rely on it to add privacy.
-  const info = lstatSync(directory);
-  requireThat((info.mode & 0o777) === 0o700, "private_permissions_failed");
+  const info = lstatSync(directory, { bigint: true });
+  requireThat(
+    (Number(info.mode) & 0o777) === 0o700,
+    "private_permissions_failed",
+  );
   return {
     directory,
-    dev: info.dev,
-    ino: info.ino,
+    dev: String(info.dev),
+    ino: String(info.ino),
     run: randomUUID(),
     repository,
     files: {},
@@ -112,16 +117,16 @@ export function save(ref: Reference, name: string, bytes: Buffer): void {
   );
   try {
     writeFileSync(fd, bytes);
-    const info = fstatSync(fd);
+    const info = fstatSync(fd, { bigint: true });
     requireThat(
       info.isFile() &&
-        info.uid === process.getuid?.() &&
-        (info.mode & 0o777) === 0o600,
+        Number(info.uid) === process.getuid?.() &&
+        (Number(info.mode) & 0o777) === 0o600,
       "private_permissions_failed",
     );
     ref.files[name] = {
-      dev: info.dev,
-      ino: info.ino,
+      dev: String(info.dev),
+      ino: String(info.ino),
       bytes: bytes.length,
       digest: digest(bytes),
     };
@@ -141,13 +146,13 @@ export function readOwned(ref: Reference, name: string): Buffer {
     constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
   );
   try {
-    const info = fstatSync(fd);
+    const info = fstatSync(fd, { bigint: true });
     requireThat(
       info.isFile() &&
-        info.uid === process.getuid?.() &&
-        (info.mode & 0o777) === 0o600 &&
-        info.dev === expected.dev &&
-        info.ino === expected.ino,
+        Number(info.uid) === process.getuid?.() &&
+        (Number(info.mode) & 0o777) === 0o600 &&
+        String(info.dev) === expected.dev &&
+        String(info.ino) === expected.ino,
       "private_file_changed",
     );
     const bytes = readFileSync(fd);
@@ -162,9 +167,10 @@ export function readOwned(ref: Reference, name: string): Buffer {
 }
 export function removeOwned(ref: Reference, name: string): void {
   readOwned(ref, name);
-  const info = lstatSync(join(ref.directory, name));
+  const info = lstatSync(join(ref.directory, name), { bigint: true });
   requireThat(
-    info.dev === ref.files[name].dev && info.ino === ref.files[name].ino,
+    String(info.dev) === ref.files[name].dev &&
+      String(info.ino) === ref.files[name].ino,
     "private_file_changed",
   );
   unlinkSync(join(ref.directory, name));

@@ -3221,8 +3221,8 @@ await test("automatic read accepts an exact EOF position and rejects out-of-rang
     repository: string;
     directory: string;
     run: string;
-    dev: number;
-    ino: number;
+    dev: string;
+    ino: string;
     files: Record<string, unknown>;
   };
   const total = Number(materials.value.diffBytes);
