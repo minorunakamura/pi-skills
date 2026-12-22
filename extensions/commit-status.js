@@ -367,6 +367,9 @@ function runBun(bun, scripts, args, input, signal, timeout, limit) {
     const env = { ...process.env };
     delete env.BUN_OPTIONS;
     delete env.NODE_OPTIONS;
+    // Windows has no process group to signal: the child is tracked by its own pid and
+    // stopped as a tree. Only the Bun process itself is confirmed to have exited.
+    const windows = process.platform === "win32";
     let child;
     try {
       child = spawn(
@@ -380,7 +383,8 @@ function runBun(bun, scripts, args, input, signal, timeout, limit) {
         {
           cwd: scripts,
           env,
-          detached: true,
+          detached: !windows,
+          windowsHide: true,
           // --version can exit before an empty stdin write reaches its pipe.
           stdio: [input.length === 0 ? "ignore" : "pipe", "pipe", "pipe"],
         },
@@ -398,7 +402,7 @@ function runBun(bun, scripts, args, input, signal, timeout, limit) {
     const alive = () => {
       if (!child.pid) return false;
       try {
-        process.kill(-child.pid, 0);
+        process.kill(windows ? child.pid : -child.pid, 0);
         return true;
       } catch (error) {
         return error.code !== "ESRCH";
@@ -407,7 +411,19 @@ function runBun(bun, scripts, args, input, signal, timeout, limit) {
     const kill = (signal) => {
       if (child.pid) {
         try {
-          process.kill(-child.pid, signal);
+          if (windows) {
+            // An exited root's pid can be reused; taskkill would hit an unrelated tree.
+            if (child.exitCode !== null || child.signalCode !== null) return;
+            spawn(
+              join(
+                process.env.SystemRoot ?? "C:\\Windows",
+                "System32",
+                "taskkill.exe",
+              ),
+              ["/T", "/F", "/PID", String(child.pid)],
+              { stdio: "ignore", windowsHide: true },
+            ).on("error", () => {});
+          } else process.kill(-child.pid, signal);
         } catch {
           /* Confirm below. */
         }
