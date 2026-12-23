@@ -270,7 +270,7 @@ export function prMaterials(
   const history = git(repo, [
     "--no-pager",
     "log",
-    "--format=%H%n%s%n%b%n---",
+    "--format=%H%n%B%n---",
     `${prepared.baseHead}..${parent}`,
     "--",
   ]);
