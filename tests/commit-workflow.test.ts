@@ -377,6 +377,46 @@ for (const mode of ["commit", "commit-main", "push", "pr"] as const) {
   });
 }
 
+for (const mode of ["commit", "commit-main", "push", "pr"] as const) {
+  await test(`${mode} history keeps the blank line between subject and body`, (t) => {
+    const f =
+      mode === "pr"
+        ? prFixture(t)
+        : mode === "push"
+          ? pushFixture(t)
+          : fixture(t);
+    f.git("commit", "--allow-empty", "-m", "docs: title", "-m", "body line");
+    writeFileSync(join(f.repo, "example.txt"), "pending\n");
+    const remote = mode === "push" || mode === "pr";
+    const materials = prepare(f, {
+      mode,
+      ...(remote ? { push: { remote: "origin" } } : {}),
+      ...(mode === "pr" ? { pr: { repository: fixtureRepository } } : {}),
+    });
+    const entry = "docs: title\n\nbody line\n\n---\n";
+    const history = materials.value[remote ? "recentHistory" : "history"] as {
+      text: string;
+    };
+    assert.equal(history.text.slice(0, entry.length), entry);
+    if (mode === "pr") {
+      const prHistory = (materials.value.prHistory as { text: string }).text;
+      assert.ok(prHistory.includes("docs: title\n\nbody line"), prHistory);
+    }
+    const read = f.cli("read", {
+      reference: materials.value.reference,
+      parts: [
+        {
+          name: remote ? "recent-history" : "history",
+          offset: 0,
+          length: Buffer.byteLength(entry),
+        },
+      ],
+    });
+    assert.equal(read.exit, 0);
+    assert.equal((read.value.parts as { text: string }[])[0].text, entry);
+  });
+}
+
 for (const count of [0, 3]) {
   await test(`local language history preserves all ${count} available commits`, (t) => {
     const f = fixture(t, true);

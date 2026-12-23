@@ -770,7 +770,7 @@ function main() {
           "-5",
           "--no-show-signature",
           "--no-notes",
-          "--format=%s%n%b%n---",
+          "--format=%B%n---",
           after.head,
           "--",
         ])
